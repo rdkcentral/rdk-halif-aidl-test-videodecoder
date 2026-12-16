@@ -1760,6 +1760,9 @@ public:
         mControlListener->setDecoderID(decoderId.value);
     }
     void run();
+    // Optional: read and split the input stream before run(), so a caller can do this slow step
+    // before starting its own timers. run() does it itself when it was not done here.
+    bool prepareFrames();
     void closeDecoderSession();
     void getDecoderMetrics(int32_t &framesDecoded, int32_t &decodeErrors, int32_t &framesDropped);
     std::vector<std::tuple<uint64_t, uint32_t, int64_t>> parseFrames(
@@ -1785,6 +1788,7 @@ private:
     deque<InputVideoFrame_t> mInputFrame;
     std::vector<std::tuple<uint64_t, uint32_t, int64_t, bool>> mFrameData; // {offset, size, pts, isKeyFrame}
     std::vector<uint8_t> mInputBuffer;
+    bool mFramesPrepared = false;   // prepareFrames() already done
     sp<IVideoDecoderController> mVideoDecoderController;
     Pool mVideoPool;
     sp<IAVBufferSpaceListener> mBufferListener;
@@ -1809,7 +1813,9 @@ private:
     void validateFrameMetadata(const DecodedVideoFrame_t& decodedFrame, int32_t& discontinuityFramesReceived);
     void validateDiscontinuityAndEndOfStream(int32_t discontinuityFramesReceived, int32_t expectedFrames,
                                               int32_t expectedEOSFrames);
-    void validateFinalMetrics(int32_t totalOnFramesDecoded, int32_t totalOnErrorsReceived, int32_t expectedFrames);
+    bool isFrameCountBounded() const;
+    void validateCallbackCounts(int32_t onFrameOutputCallbacks, int32_t onDecodeErrorCallbacks, int32_t expectedFrames);
+    void validateHalMetrics(int32_t expectedFrames);
     void releaseDecoderSession(bool closeController);
     void teardownDecoder(bool closeDecoderSession = false);
     void decodeAndConsumeVideoFrames();
