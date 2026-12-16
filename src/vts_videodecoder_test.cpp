@@ -80,6 +80,8 @@ void videoDecoderTest::run()
         UT_ASSERT_TRUE(false) << "Failed to prepare frame data for decoding";
         return;
     }
+    // Prepared frames are used once: a later run() reads the stream and clears the input tracking again
+    mFramesPrepared = false;
 
     // Opens and starts the decoder and reads the vendor-selected mode (no input is sent yet)
     setupVideoDecoder();
