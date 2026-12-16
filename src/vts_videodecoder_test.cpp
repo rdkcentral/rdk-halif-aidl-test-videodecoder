@@ -722,34 +722,16 @@ void videoDecoderTest::validateDiscontinuityAndEndOfStream(int32_t discontinuity
     UT_ASSERT_EQUAL(eosCallbacksReceived, expectedEOSFrames);
 }
 
-// Asserts value == target, or value <= target when the total isn't guaranteed to be exact.
-static void assertExactOrBounded(int32_t value, int32_t target, bool allowBounded)
+/* End-of-stream checks: callback counts (onFrameOutput / onDecodeError) and HAL metrics (METRIC_* via getProperty()) */
+void videoDecoderTest::validateFinalOutput(int32_t totalOnFramesDecoded, int32_t totalOnErrorsReceived, int32_t expectedFrames)
 {
-    if (allowBounded)
-    {
-        UT_ASSERT_TRUE(value <= target);
-    }
-    else
-    {
-        UT_ASSERT_EQUAL(value, target);
-    }
-}
+    int32_t metricsFramesDecoded, metricsDecodeErrors, metricsFramesDropped;
+    getDecoderMetrics(metricsFramesDecoded, metricsDecodeErrors, metricsFramesDropped);
+    UT_LOG_DEBUG("[DecoderID: %d] Final Decoder Metrics: Codec: %d, METRIC_FRAMES_DECODED=%d, METRIC_DECODE_ERRORS=%d, METRIC_FRAMES_DROPPED=%d",
+                    mDecoderId.value, mTestConfiguration.codec, metricsFramesDecoded, metricsDecodeErrors, metricsFramesDropped);
+    UT_LOG_DEBUG("[DecoderID: %d] Callbacks received: onFrameOutput=%d, onDecodeError=%d, expectedFrames=%d",
+                    mDecoderId.value, totalOnFramesDecoded, totalOnErrorsReceived, expectedFrames);
 
-// Asserts value > 0 when expected, or value == 0 when not expected.
-static void assertPresentOrZero(int32_t value, bool expected)
-{
-    if (expected)
-    {
-        UT_ASSERT_TRUE(value > 0);
-    }
-    else
-    {
-        UT_ASSERT_EQUAL(value, 0);
-    }
-}
-
-bool videoDecoderTest::isFrameCountBounded() const
-{
     // eosPts triggers a mid-session stop()+start() (see the isEosControlPoint block above),
     // and Property.aidl documents METRIC_FRAMES_DECODED/METRIC_DECODE_ERRORS as reset on stop() -
     // so exact-total assertions don't hold for it, same as the existing flush cases.
@@ -758,39 +740,44 @@ bool videoDecoderTest::isFrameCountBounded() const
         (mTestConfiguration.flushPts != -1) ||
         (mTestConfiguration.eosPts != -1);
 
-    // How a decoder counts/conceals errored frames is implementation-defined,
+    // How a decoder counts/conceals errored frames in METRIC_FRAMES_DECODED is implementation-defined,
     // so streams with expected decode errors can only be bounded (<=), not held to an exact total.
-    return isResetAfterFlushOrEos || (mTestConfiguration.decodeErrors > 0) || (mTestConfiguration.framesDropped > 0);
-}
+    const bool allowBoundedFrameCount = isResetAfterFlushOrEos || (mTestConfiguration.decodeErrors > 0) || (mTestConfiguration.framesDropped > 0);
 
-/*
- * Callback (event) counts: onFrameOutput() and onDecodeError() callbacks received by the listeners.
- */
-void videoDecoderTest::validateCallbackCounts(int32_t onFrameOutputCallbacks, int32_t onDecodeErrorCallbacks, int32_t expectedFrames)
-{
-    UT_LOG_DEBUG("[DecoderID: %d] Callbacks received: onFrameOutput=%d, onDecodeError=%d, expectedFrames=%d",
-                    mDecoderId.value, onFrameOutputCallbacks, onDecodeErrorCallbacks, expectedFrames);
+    // Asserts value == target, or value <= target when the total isn't guaranteed to be exact.
+    auto assertExactOrBounded = [allowBoundedFrameCount](int32_t value, int32_t target)
+    {
+        if (allowBoundedFrameCount)
+        {
+            UT_ASSERT_TRUE(value <= target);
+        }
+        else
+        {
+            UT_ASSERT_EQUAL(value, target);
+        }
+    };
+    // Asserts value > 0 when expected, or value == 0 when not expected.
+    auto assertPresentOrZero = [](int32_t value, bool expected)
+    {
+        if (expected)
+        {
+            UT_ASSERT_TRUE(value > 0);
+        }
+        else
+        {
+            UT_ASSERT_EQUAL(value, 0);
+        }
+    };
 
-    assertExactOrBounded(onFrameOutputCallbacks, expectedFrames, isFrameCountBounded());
-    assertPresentOrZero(onDecodeErrorCallbacks, mTestConfiguration.decodeErrors > 0);
-}
-
-/*
- * HAL metrics: METRIC_FRAMES_DECODED / METRIC_DECODE_ERRORS / METRIC_FRAMES_DROPPED read via getProperty().
- * A metric the HAL does not support reads as -1 and is skipped.
- */
-void videoDecoderTest::validateHalMetrics(int32_t expectedFrames)
-{
-    int32_t metricsFramesDecoded, metricsDecodeErrors, metricsFramesDropped;
-    getDecoderMetrics(metricsFramesDecoded, metricsDecodeErrors, metricsFramesDropped);
-    UT_LOG_DEBUG("[DecoderID: %d] Final Decoder Metrics: Codec: %d, METRIC_FRAMES_DECODED=%d, METRIC_DECODE_ERRORS=%d, METRIC_FRAMES_DROPPED=%d",
-                    mDecoderId.value, mTestConfiguration.codec, metricsFramesDecoded, metricsDecodeErrors, metricsFramesDropped);
-
+    /* Frame count: onFrameOutput() callbacks and HAL METRIC_FRAMES_DECODED */
+    assertExactOrBounded(totalOnFramesDecoded, expectedFrames);
     if (metricsFramesDecoded != -1)
     {
-        assertExactOrBounded(metricsFramesDecoded, expectedFrames, isFrameCountBounded());
+        assertExactOrBounded(metricsFramesDecoded, expectedFrames);
     }
 
+    /* Error count: onDecodeError() callbacks and HAL METRIC_DECODE_ERRORS */
+    assertPresentOrZero(totalOnErrorsReceived, mTestConfiguration.decodeErrors > 0);
     if (metricsDecodeErrors != -1)
     {
         assertPresentOrZero(metricsDecodeErrors, mTestConfiguration.decodeErrors > 0);
@@ -874,8 +861,7 @@ bool videoDecoderTest::validateDecodedFrame()
     validateDiscontinuityAndEndOfStream(discontinuityFramesReceived, expectedFrames, mEOSignaledCount);
 
     int32_t totalOnErrorsReceived = mEventListener->getErrorCount();
-    validateCallbackCounts(totalOnFramesDecoded, totalOnErrorsReceived, expectedFrames);
-    validateHalMetrics(expectedFrames);
+    validateFinalOutput(totalOnFramesDecoded, totalOnErrorsReceived, expectedFrames);
 
     /* cleanup if any frames are received after the final checks (same as the audio decoder test) */
     cleanupVideoDecoder(true);

@@ -1813,9 +1813,7 @@ private:
     void validateFrameMetadata(const DecodedVideoFrame_t& decodedFrame, int32_t& discontinuityFramesReceived);
     void validateDiscontinuityAndEndOfStream(int32_t discontinuityFramesReceived, int32_t expectedFrames,
                                               int32_t expectedEOSFrames);
-    bool isFrameCountBounded() const;
-    void validateCallbackCounts(int32_t onFrameOutputCallbacks, int32_t onDecodeErrorCallbacks, int32_t expectedFrames);
-    void validateHalMetrics(int32_t expectedFrames);
+    void validateFinalOutput(int32_t totalOnFramesDecoded, int32_t totalOnErrorsReceived, int32_t expectedFrames);
     void releaseDecoderSession(bool closeController);
     void teardownDecoder(bool closeDecoderSession = false);
     void decodeAndConsumeVideoFrames();
