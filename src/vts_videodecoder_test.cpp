@@ -63,17 +63,25 @@ Status AVBufferSpaceListener::onSpaceAvailable()
 }
 
 // videoDecoderTest method implementations
-void videoDecoderTest::run()
+bool videoDecoderTest::prepareFrames()
 {
     mFrameData.clear();
     mInputBuffer.clear();
     mInputFrame.clear();
 
-    if (!makeFrame())
+    mFramesPrepared = makeFrame();
+    return mFramesPrepared;
+}
+
+void videoDecoderTest::run()
+{
+    if (!mFramesPrepared && !prepareFrames())
     {
         UT_ASSERT_TRUE(false) << "Failed to prepare frame data for decoding";
         return;
     }
+    // Prepared frames are used once: a later run() reads the stream and clears the input tracking again
+    mFramesPrepared = false;
 
     // Opens and starts the decoder and reads the vendor-selected mode (no input is sent yet)
     setupVideoDecoder();
@@ -716,14 +724,15 @@ void videoDecoderTest::validateDiscontinuityAndEndOfStream(int32_t discontinuity
     UT_ASSERT_EQUAL(eosCallbacksReceived, expectedEOSFrames);
 }
 
-void videoDecoderTest::validateFinalMetrics(int32_t totalOnFramesDecoded, int32_t totalOnErrorsReceived, int32_t expectedFrames)
+/* End-of-stream checks: callback counts (onFrameOutput / onDecodeError) and HAL metrics (METRIC_* via getProperty()) */
+void videoDecoderTest::validateFinalOutput(int32_t totalOnFramesDecoded, int32_t totalOnErrorsReceived, int32_t expectedFrames)
 {
     int32_t metricsFramesDecoded, metricsDecodeErrors, metricsFramesDropped;
     getDecoderMetrics(metricsFramesDecoded, metricsDecodeErrors, metricsFramesDropped);
-    UT_LOG_DEBUG("Final Decoder Metrics: Codec: %d, Frames Decoded=%d, Decode Errors=%d, Frames Dropped=%d",
-                    mTestConfiguration.codec, metricsFramesDecoded, metricsDecodeErrors, metricsFramesDropped);
-    UT_LOG_DEBUG("Total Callbacks Received: Frames Decoded=%d, Decode Errors=%d, expectedFrames=%d",
-                    totalOnFramesDecoded, totalOnErrorsReceived, expectedFrames);
+    UT_LOG_DEBUG("[DecoderID: %d] Final Decoder Metrics: Codec: %d, METRIC_FRAMES_DECODED=%d, METRIC_DECODE_ERRORS=%d, METRIC_FRAMES_DROPPED=%d",
+                    mDecoderId.value, mTestConfiguration.codec, metricsFramesDecoded, metricsDecodeErrors, metricsFramesDropped);
+    UT_LOG_DEBUG("[DecoderID: %d] Callbacks received: onFrameOutput=%d, onDecodeError=%d, expectedFrames=%d",
+                    mDecoderId.value, totalOnFramesDecoded, totalOnErrorsReceived, expectedFrames);
 
     // eosPts triggers a mid-session stop()+start() (see the isEosControlPoint block above),
     // and Property.aidl documents METRIC_FRAMES_DECODED/METRIC_DECODE_ERRORS as reset on stop() -
@@ -762,21 +771,42 @@ void videoDecoderTest::validateFinalMetrics(int32_t totalOnFramesDecoded, int32_
         }
     };
 
+    const int32_t totalFrames = static_cast<int32_t>(mTestConfiguration.no_of_frames);
+    // DECODE_ERROR_POLICY=1 (set for error streams): corrupt frames are not output, so expectedFrames
+    // bounds the output callbacks. Whether METRIC_FRAMES_DECODED counts the corrupt frames is
+    // implementation-defined, so it is bounded by the frames sent.
+    const int32_t maxDecodedMetric = (mTestConfiguration.decodeErrors > 0) ? totalFrames : expectedFrames;
+
+    /* Frame count: onFrameOutput() callbacks and HAL METRIC_FRAMES_DECODED */
     assertExactOrBounded(totalOnFramesDecoded, expectedFrames);
     if (metricsFramesDecoded != -1)
     {
-        assertExactOrBounded(metricsFramesDecoded, expectedFrames);
+        assertExactOrBounded(metricsFramesDecoded, maxDecodedMetric);
     }
 
+    /* Error count: onDecodeError() callbacks and HAL METRIC_DECODE_ERRORS */
     assertPresentOrZero(totalOnErrorsReceived, mTestConfiguration.decodeErrors > 0);
     if (metricsDecodeErrors != -1)
     {
         assertPresentOrZero(metricsDecodeErrors, mTestConfiguration.decodeErrors > 0);
     }
 
+    /* Dropped count: HAL METRIC_FRAMES_DROPPED */
     if (metricsFramesDropped != -1)
     {
-        assertPresentOrZero(metricsFramesDropped, mTestConfiguration.framesDropped > 0);
+        if (mTestConfiguration.decodeErrors > 0 && mTestConfiguration.framesDropped == 0)
+        {
+            /* A corrupt frame is dropped (not output) under DECODE_ERROR_POLICY=1, and a frame is never
+             * both output and dropped */
+            UT_LOG_INFO("[DecoderID: %d] onFrameOutput=%d + METRIC_FRAMES_DROPPED=%d, frames sent=%d",
+                        mDecoderId.value, totalOnFramesDecoded, metricsFramesDropped, totalFrames);
+            UT_ASSERT_TRUE(metricsFramesDropped >= 0);
+            UT_ASSERT_TRUE(static_cast<int64_t>(totalOnFramesDecoded) + metricsFramesDropped <= totalFrames);
+        }
+        else
+        {
+            assertPresentOrZero(metricsFramesDropped, mTestConfiguration.framesDropped > 0);
+        }
     }
 }
 
@@ -852,7 +882,7 @@ bool videoDecoderTest::validateDecodedFrame()
     validateDiscontinuityAndEndOfStream(discontinuityFramesReceived, expectedFrames, mEOSignaledCount);
 
     int32_t totalOnErrorsReceived = mEventListener->getErrorCount();
-    validateFinalMetrics(totalOnFramesDecoded, totalOnErrorsReceived, expectedFrames);
+    validateFinalOutput(totalOnFramesDecoded, totalOnErrorsReceived, expectedFrames);
 
     /* cleanup if any frames are received after the final checks (same as the audio decoder test) */
     cleanupVideoDecoder(true);
