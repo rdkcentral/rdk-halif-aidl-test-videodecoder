@@ -771,11 +771,16 @@ void videoDecoderTest::validateFinalOutput(int32_t totalOnFramesDecoded, int32_t
         }
     };
 
+    // Property.aidl METRIC_FRAMES_DROPPED: an errored frame is either dropped or output (concealed),
+    // so with decode errors the output can reach every frame sent.
+    const int32_t totalFrames = static_cast<int32_t>(mTestConfiguration.no_of_frames);
+    const int32_t maxOutputFrames = (mTestConfiguration.decodeErrors > 0) ? totalFrames : expectedFrames;
+
     /* Frame count: onFrameOutput() callbacks and HAL METRIC_FRAMES_DECODED */
-    assertExactOrBounded(totalOnFramesDecoded, expectedFrames);
+    assertExactOrBounded(totalOnFramesDecoded, maxOutputFrames);
     if (metricsFramesDecoded != -1)
     {
-        assertExactOrBounded(metricsFramesDecoded, expectedFrames);
+        assertExactOrBounded(metricsFramesDecoded, maxOutputFrames);
     }
 
     /* Error count: onDecodeError() callbacks and HAL METRIC_DECODE_ERRORS */
@@ -785,9 +790,20 @@ void videoDecoderTest::validateFinalOutput(int32_t totalOnFramesDecoded, int32_t
         assertPresentOrZero(metricsDecodeErrors, mTestConfiguration.decodeErrors > 0);
     }
 
+    /* Dropped count: HAL METRIC_FRAMES_DROPPED */
     if (metricsFramesDropped != -1)
     {
-        assertPresentOrZero(metricsFramesDropped, mTestConfiguration.framesDropped > 0);
+        if (mTestConfiguration.decodeErrors > 0 && mTestConfiguration.framesDropped == 0)
+        {
+            /* Dropping an errored frame is allowed, but a frame is never both output and dropped */
+            UT_LOG_INFO("[DecoderID: %d] onFrameOutput=%d + METRIC_FRAMES_DROPPED=%d, frames sent=%d",
+                        mDecoderId.value, totalOnFramesDecoded, metricsFramesDropped, totalFrames);
+            UT_ASSERT_TRUE(totalOnFramesDecoded + metricsFramesDropped <= totalFrames);
+        }
+        else
+        {
+            assertPresentOrZero(metricsFramesDropped, mTestConfiguration.framesDropped > 0);
+        }
     }
 }
 
